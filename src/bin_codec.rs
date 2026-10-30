@@ -403,6 +403,7 @@ where
     String::from_utf8(buf.copy_to_bytes(len).to_vec()).ok()
 }
 
+#[inline]
 pub fn put_char_array_with_pad_char(
     buf: &mut BytesMut,
     s: &str,
@@ -412,19 +413,22 @@ pub fn put_char_array_with_pad_char(
 ) {
     let bytes = s.as_bytes();
     let len = bytes.len().min(fixed_length);
-    if pad_left && fixed_length - len > 0 {
-        buf.extend_from_slice(&vec![pad_char as u8; fixed_length - len]);
+    let padding_len = fixed_length - len;
+    if pad_left && padding_len > 0 {
+        buf.put_bytes(pad_char as u8, padding_len);
     }
     buf.extend_from_slice(&bytes[..len]);
-    if !pad_left && fixed_length - len > 0 {
-        buf.extend_from_slice(&vec![pad_char as u8; fixed_length - len]);
+    if !pad_left && padding_len > 0 {
+        buf.put_bytes(pad_char as u8, padding_len);
     }
 }
 
+#[inline]
 pub fn put_char_array(buf: &mut BytesMut, s: &str, fixed_length: usize) {
     put_char_array_with_pad_char(buf, s, fixed_length, ' ', false);
 }
 
+#[inline]
 pub fn get_char_array_trim_pad_char(
     buf: &mut Bytes,
     len: usize,
@@ -435,14 +439,24 @@ pub fn get_char_array_trim_pad_char(
         return None;
     }
     let bytes = buf.copy_to_bytes(len);
-    let s = String::from_utf8(bytes.to_vec()).ok()?;
-    if pad_left {
-        Some(s.trim_start_matches(pad_char).to_string())
+    let pad_byte = pad_char as u8;
+    let (start, end) = if pad_left {
+        let start = bytes
+            .iter()
+            .position(|&byte| byte != pad_byte)
+            .unwrap_or(len);
+        (start, len)
     } else {
-        Some(s.trim_end_matches(pad_char).to_string())
-    }
+        let end = bytes
+            .iter()
+            .rposition(|&byte| byte != pad_byte)
+            .map_or(0, |index| index + 1);
+        (0, end)
+    };
+    String::from_utf8(bytes.slice(start..end).to_vec()).ok()
 }
 
+#[inline]
 pub fn get_char_array(buf: &mut Bytes, len: usize) -> Option<String> {
     get_char_array_trim_pad_char(buf, len, ' ', false)
 }
@@ -546,6 +560,35 @@ mod tests {
         let decoded = get_char_array(&mut bytes, 10);
 
         assert_eq!(decoded, Some("Hello".to_string()));
+    }
+
+    #[test]
+    fn test_put_get_char_array_with_custom_padding() {
+        let mut right_padded = BytesMut::new();
+        put_char_array_with_pad_char(&mut right_padded, "Hello", 10, '_', false);
+        assert_eq!(&right_padded[..], b"Hello_____");
+        assert_eq!(
+            get_char_array_trim_pad_char(&mut right_padded.freeze(), 10, '_', false),
+            Some("Hello".to_string())
+        );
+
+        let mut left_padded = BytesMut::new();
+        put_char_array_with_pad_char(&mut left_padded, "42", 5, '0', true);
+        assert_eq!(&left_padded[..], b"00042");
+        assert_eq!(
+            get_char_array_trim_pad_char(&mut left_padded.freeze(), 5, '0', true),
+            Some("42".to_string())
+        );
+    }
+
+    #[test]
+    fn test_get_char_array_all_padding_and_invalid_utf8() {
+        let mut all_padding = Bytes::from_static(b"    ");
+        assert_eq!(get_char_array(&mut all_padding, 4), Some(String::new()));
+
+        let mut invalid_utf8 = Bytes::from_static(&[0xff, b' ']);
+        assert_eq!(get_char_array(&mut invalid_utf8, 2), None);
+        assert!(invalid_utf8.is_empty());
     }
 
     #[test]
